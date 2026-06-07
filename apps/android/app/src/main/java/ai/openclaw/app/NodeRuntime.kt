@@ -662,7 +662,33 @@ class NodeRuntime(
       onBeforeSpeak = { micCapture.pauseForTts() },
       onAfterSpeak = { micCapture.resumeAfterTts() },
       onStoppedByRelay = { finishTalkModeAfterRelayClose() },
+      // On-device Korean STT for push-to-talk; falls back to the platform
+      // recognizer automatically when the whisper model asset is absent.
+      whisperStt = ai.openclaw.app.voice.WhisperSttEngine(appContext),
     )
+  }
+
+  @Volatile private var screenSampler: ai.openclaw.app.voice.JinaLiveScreenSampler? = null
+
+  /**
+   * Starts streaming throttled screen-share JPEG frames into the active realtime
+   * Talk session via `talk.session.appendVideo`. Caller supplies an
+   * already-consented MediaProjection (obtained from the foreground Activity).
+   */
+  fun startScreenShare(projection: android.media.projection.MediaProjection) {
+    stopScreenShare()
+    screenSampler =
+      ai.openclaw.app.voice.JinaLiveScreenSampler(
+        context = appContext,
+        mediaProjection = projection,
+        onFrame = { jpeg -> talkMode.sendVideoFrame(jpeg) },
+      ).also { it.start() }
+  }
+
+  /** Stops screen-frame streaming. */
+  fun stopScreenShare() {
+    screenSampler?.stop()
+    screenSampler = null
   }
 
   val talkModeEnabled: StateFlow<Boolean>

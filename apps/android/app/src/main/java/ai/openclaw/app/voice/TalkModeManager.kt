@@ -103,6 +103,9 @@ class TalkModeManager internal constructor(
   private val onStoppedByRelay: () -> Unit = {},
   private val talkSpeakClient: TalkSpeechSynthesizing = TalkSpeakClient(session = session),
   private val talkAudioPlayer: TalkAudioPlaying = TalkAudioPlayer(context),
+  // On-device Korean STT for push-to-talk. Null (or unavailable model) keeps
+  // PTT on the platform SpeechRecognizer.
+  private val whisperStt: WhisperSttEngine? = null,
 ) {
   companion object {
     private const val tag = "TalkMode"
@@ -142,6 +145,9 @@ class TalkModeManager internal constructor(
   private var listeningMode = false
   private var activePttCaptureId: String? = null
   private var pttAutoStopEnabled = false
+  // True while the active PTT capture is recording through whisper.cpp instead
+  // of the platform SpeechRecognizer.
+  private var pttUsesWhisper = false
   private var pttTimeoutJob: Job? = null
   private var pttCompletion: CompletableDeferred<TalkPttStopPayload>? = null
 
@@ -269,18 +275,32 @@ class TalkModeManager internal constructor(
       _statusText.value = "Microphone permission required"
       throw IllegalStateException("MIC_PERMISSION_REQUIRED: grant Microphone permission")
     }
-    if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+    val useWhisper = whisperStt?.isAvailable() == true
+    if (!useWhisper && !SpeechRecognizer.isRecognitionAvailable(context)) {
       _statusText.value = "Speech recognizer unavailable"
       throw IllegalStateException("UNAVAILABLE: Speech recognizer unavailable")
     }
 
     val captureId = UUID.randomUUID().toString()
     activePttCaptureId = captureId
-    withContext(Dispatchers.Main) {
-      recognizer?.cancel()
-      recognizer?.destroy()
-      recognizer = SpeechRecognizer.createSpeechRecognizer(context).also { it.setRecognitionListener(listener) }
-      startListeningInternal(markListening = true)
+    pttUsesWhisper = useWhisper
+    if (useWhisper) {
+      // On-device whisper.cpp PTT: record raw PCM now, transcribe on stop.
+      withContext(Dispatchers.Main) {
+        recognizer?.cancel()
+        recognizer?.destroy()
+        recognizer = null
+      }
+      // Smart-cast non-null: useWhisper implies whisperStt != null.
+      whisperStt.startRecording()
+      _isListening.value = true
+    } else {
+      withContext(Dispatchers.Main) {
+        recognizer?.cancel()
+        recognizer?.destroy()
+        recognizer = SpeechRecognizer.createSpeechRecognizer(context).also { it.setRecognitionListener(listener) }
+        startListeningInternal(markListening = true)
+      }
     }
     _statusText.value = "Listening (PTT)"
     return TalkPttStartPayload(captureId = captureId)
@@ -293,6 +313,11 @@ class TalkModeManager internal constructor(
       return finishPushToTalk(TalkPttStopPayload(captureId = captureId, transcript = null, status = "idle"))
     }
 
+    if (pttUsesWhisper) {
+      // Batch-transcribe the held recording before tearing the capture down.
+      _statusText.value = "Transcribing…"
+      lastTranscript = whisperStt?.stopAndTranscribe().orEmpty()
+    }
     clearPushToTalkRecognition()
     val transcript = lastTranscript.trim()
     lastTranscript = ""
@@ -677,6 +702,37 @@ class TalkModeManager internal constructor(
     _statusText.value = "Talk failed: $message"
     stopRealtimeRelay(cancelCapture = false, cancelAppend = false, preserveStatus = true)
     disableRealtimeModeAndNotifyOwner()
+  }
+
+  /**
+   * Streams one screen/camera JPEG frame into the active realtime relay session
+   * via `talk.session.appendVideo`. No-ops unless a realtime session is live.
+   * Callers (e.g. the screen sampler) must throttle to a sane frame rate.
+   */
+  fun sendVideoFrame(jpeg: ByteArray, mimeType: String = "image/jpeg") {
+    val sessionId = realtimeSessionId ?: return
+    val frameBase64 = Base64.encodeToString(jpeg, Base64.NO_WRAP)
+    val params =
+      buildJsonObject {
+        put("sessionId", JsonPrimitive(sessionId))
+        put("frameBase64", JsonPrimitive(frameBase64))
+        put("mimeType", JsonPrimitive(mimeType))
+      }
+    scope.launch(Dispatchers.IO) {
+      if (realtimeSessionId != sessionId) return@launch
+      try {
+        session.sendRequestFrame(
+          "talk.session.appendVideo",
+          params.toString(),
+          timeoutMs = 8_000,
+        ) { error ->
+          Log.w(tag, "realtime appendVideo failed: ${error.message}")
+        }
+      } catch (err: Throwable) {
+        if (err is CancellationException) throw err
+        Log.w(tag, "realtime appendVideo failed: ${err.message ?: err::class.simpleName}")
+      }
+    }
   }
 
   @SuppressLint("MissingPermission")
@@ -1648,6 +1704,12 @@ class TalkModeManager internal constructor(
     _isListening.value = false
     listeningMode = false
     clearListenWatchdog()
+    if (pttUsesWhisper) {
+      // Idempotent: stopAndTranscribe (endPushToTalk) already drained it; this
+      // covers the cancel path where no transcript is wanted.
+      whisperStt?.cancel()
+      pttUsesWhisper = false
+    }
     withContext(Dispatchers.Main) {
       recognizer?.cancel()
       recognizer?.destroy()
