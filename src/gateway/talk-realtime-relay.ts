@@ -52,6 +52,8 @@ import { forgetUnifiedTalkSession } from "./talk-session-registry.js";
 
 const RELAY_SESSION_TTL_MS = 30 * 60 * 1000;
 const MAX_AUDIO_BASE64_BYTES = 512 * 1024;
+// Video/screen frames (JPEG) are larger than audio chunks; cap higher.
+const MAX_VIDEO_BASE64_BYTES = 4 * 1024 * 1024;
 const MAX_RELAY_SESSIONS_PER_CONN = 2;
 const MAX_RELAY_SESSIONS_GLOBAL = 64;
 const RELAY_EVENT = "talk.event";
@@ -62,6 +64,7 @@ const FORCED_CONSULT_RESULT_MAX_CHARS = 1_800;
 type TalkRealtimeRelayEventPayload =
   | { relaySessionId: string; type: "ready" }
   | { relaySessionId: string; type: "inputAudio"; byteLength: number }
+  | { relaySessionId: string; type: "inputVideo"; byteLength: number }
   | {
       relaySessionId: string;
       type: "audio";
@@ -761,6 +764,36 @@ export function sendTalkRealtimeRelayAudio(params: {
   if (typeof params.timestamp === "number" && Number.isFinite(params.timestamp)) {
     session.bridge.setMediaTimestamp(params.timestamp);
   }
+}
+
+/** Streams one base64-encoded video/image frame into the owning relay. */
+export function sendTalkRealtimeRelayVideo(params: {
+  relaySessionId: string;
+  connId: string;
+  frameBase64: string;
+  mimeType: string;
+}): void {
+  if (params.frameBase64.length > MAX_VIDEO_BASE64_BYTES) {
+    throw new Error("Realtime relay video frame is too large");
+  }
+  const session = getRelaySession(params.relaySessionId, params.connId);
+  const sendVideo = session.bridge.bridge.sendVideo;
+  if (!sendVideo) {
+    throw new Error("Realtime provider does not support video frames");
+  }
+  const turnId = ensureRelayTurn(session);
+  const frame = Buffer.from(params.frameBase64, "base64");
+  sendVideo.call(session.bridge.bridge, frame, params.mimeType);
+  broadcastToOwner(session.context, session.connId, {
+    relaySessionId: session.id,
+    type: "inputVideo",
+    byteLength: frame.byteLength,
+    talkEvent: session.talk.emit({
+      type: "input.video.delta",
+      turnId,
+      payload: { byteLength: frame.byteLength, mimeType: params.mimeType },
+    }),
+  });
 }
 
 /** Delivers a tool result from the browser/client side back to the provider. */

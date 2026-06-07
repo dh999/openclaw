@@ -390,6 +390,7 @@ export const coreGatewayHandlers: GatewayRequestHandlers = {
       "talk.session.create",
       "talk.session.join",
       "talk.session.appendAudio",
+      "talk.session.appendVideo",
       "talk.session.startTurn",
       "talk.session.endTurn",
       "talk.session.cancelTurn",

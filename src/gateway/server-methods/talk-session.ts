@@ -8,6 +8,7 @@ import {
   ErrorCodes,
   errorShape,
   validateTalkSessionAppendAudioParams,
+  validateTalkSessionAppendVideoParams,
   validateTalkSessionCancelOutputParams,
   validateTalkSessionCancelTurnParams,
   validateTalkSessionCloseParams,
@@ -38,6 +39,7 @@ import {
   cancelTalkRealtimeRelayTurn,
   createTalkRealtimeRelaySession,
   sendTalkRealtimeRelayAudio,
+  sendTalkRealtimeRelayVideo,
   steerTalkRealtimeRelayAgentRun,
   stopTalkRealtimeRelaySession,
   submitTalkRealtimeRelayToolResult,
@@ -450,6 +452,38 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
       respondInvalidRequest(
         respond,
         "talk.session.appendAudio is not supported for managed-room sessions",
+      );
+    } catch (err) {
+      respondUnavailable(respond, err);
+    }
+  },
+  "talk.session.appendVideo": async ({ params, respond, client }) => {
+    if (
+      !assertValidParams(
+        params,
+        validateTalkSessionAppendVideoParams,
+        "talk.session.appendVideo",
+        respond,
+      )
+    ) {
+      return;
+    }
+    try {
+      const session = getUnifiedTalkSession(params.sessionId);
+      if (session.kind === "realtime-relay") {
+        const connId = requireUnifiedTalkSessionConn(session, client?.connId);
+        sendTalkRealtimeRelayVideo({
+          relaySessionId: session.relaySessionId,
+          connId,
+          frameBase64: params.frameBase64,
+          mimeType: params.mimeType,
+        });
+        respondOk(respond);
+        return;
+      }
+      respondInvalidRequest(
+        respond,
+        "talk.session.appendVideo is only supported for realtime-relay sessions",
       );
     } catch (err) {
       respondUnavailable(respond, err);

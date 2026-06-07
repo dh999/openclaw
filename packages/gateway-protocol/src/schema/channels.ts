@@ -304,6 +304,16 @@ export const TalkSessionAppendAudioParamsSchema = Type.Object(
   { additionalProperties: false },
 );
 
+/** Appends one realtime video/image frame (e.g. screen share or camera) to a session. */
+export const TalkSessionAppendVideoParamsSchema = Type.Object(
+  {
+    sessionId: NonEmptyString,
+    frameBase64: NonEmptyString,
+    mimeType: NonEmptyString,
+  },
+  { additionalProperties: false },
+);
+
 /** Starts or advances a Talk turn within a session. */
 export const TalkSessionTurnParamsSchema = Type.Object(
   {

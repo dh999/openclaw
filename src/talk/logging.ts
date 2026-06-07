@@ -21,6 +21,7 @@ type TalkLogRecord = {
 // without hiding lifecycle, error, usage, and latency events.
 const OMITTED_TALK_LOG_EVENT_TYPES = new Set<TalkEventType>([
   "input.audio.delta",
+  "input.video.delta",
   "output.audio.delta",
   "output.text.delta",
   "transcript.delta",

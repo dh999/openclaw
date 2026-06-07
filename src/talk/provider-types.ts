@@ -186,6 +186,12 @@ export type RealtimeVoiceBridge = {
   supportsToolResultContinuation?: boolean;
   connect(): Promise<void>;
   sendAudio(audio: Buffer): void;
+  /**
+   * Streams one realtime video/image frame (e.g. a screen-share or camera JPEG)
+   * to the provider. Optional: only providers that advertise
+   * {@link RealtimeVoiceProviderCapabilities.supportsVideoFrames} implement it.
+   */
+  sendVideo?(frame: Buffer, mimeType: string): void;
   setMediaTimestamp(ts: number): void;
   sendUserMessage?(text: string): void;
   triggerGreeting?(instructions?: string): void;

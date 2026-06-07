@@ -126,6 +126,7 @@ type GoogleLiveSession = {
   sendRealtimeInput: (params: {
     audio?: { data: string; mimeType: string };
     audioStreamEnd?: boolean;
+    video?: { data: string; mimeType: string };
   }) => void;
   sendToolResponse: (params: { functionResponses: FunctionResponse[] | FunctionResponse }) => void;
   close: () => void;
@@ -565,6 +566,20 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       this.session.sendRealtimeInput({ audioStreamEnd: true });
       this.audioStreamEnded = true;
     }
+  }
+
+  sendVideo(frame: Buffer, mimeType: string): void {
+    if (!this.session || !this.connected || !this.sessionConfigured) {
+      // Video frames are ambient context; drop pre-ready frames rather than
+      // buffering (unlike audio, a stale screenshot has no replay value).
+      return;
+    }
+    this.session.sendRealtimeInput({
+      video: {
+        data: frame.toString("base64"),
+        mimeType,
+      },
+    });
   }
 
   setMediaTimestamp(_ts: number): void {}
