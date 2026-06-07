@@ -91,6 +91,10 @@ class InvokeDispatcher(
   private val onCanvasA2uiReset: () -> Unit,
   private val motionActivityAvailable: () -> Boolean,
   private val motionPedometerAvailable: () -> Boolean,
+  // Accessibility-driven device control (jina). No-arg handler resolves the
+  // active JinaAccessibilityService statically; defaulted so existing
+  // construction sites need no change.
+  private val accessibilityHandler: AccessibilityHandler = AccessibilityHandler(),
 ) {
   /** Dispatches one gateway node.invoke command after foreground and availability gates pass. */
   suspend fun handleInvoke(
@@ -194,6 +198,17 @@ class InvokeDispatcher(
       OpenClawDeviceCommand.Permissions.rawValue -> deviceHandler.handleDevicePermissions(paramsJson)
       OpenClawDeviceCommand.Health.rawValue -> deviceHandler.handleDeviceHealth(paramsJson)
       OpenClawDeviceCommand.Apps.rawValue -> deviceHandler.handleDeviceApps(paramsJson)
+
+      // Accessibility-driven device control (jina). Lets the assistant launch
+      // apps, read the visible UI, and dispatch taps/scrolls/text/system nav.
+      OpenClawDeviceCommand.AppLaunch.rawValue -> accessibilityHandler.handleAppLaunch(paramsJson)
+      OpenClawDeviceCommand.ScreenRead.rawValue -> accessibilityHandler.handleScreenRead(paramsJson)
+      OpenClawDeviceCommand.ScreenTap.rawValue -> accessibilityHandler.handleScreenTap(paramsJson)
+      OpenClawDeviceCommand.ScreenScroll.rawValue -> accessibilityHandler.handleScreenScroll(paramsJson)
+      OpenClawDeviceCommand.TextInput.rawValue -> accessibilityHandler.handleTextInput(paramsJson)
+      OpenClawDeviceCommand.SystemBack.rawValue -> accessibilityHandler.handleSystemBack()
+      OpenClawDeviceCommand.SystemHome.rawValue -> accessibilityHandler.handleSystemHome()
+      OpenClawDeviceCommand.SystemRecents.rawValue -> accessibilityHandler.handleSystemRecents()
 
       // Notifications command
       OpenClawNotificationsCommand.List.rawValue -> notificationsHandler.handleNotificationsList(paramsJson)
@@ -352,6 +367,15 @@ class InvokeDispatcher(
           GatewaySession.InvokeResult.error(
             code = "INVALID_REQUEST",
             message = "INVALID_REQUEST: unknown command",
+          )
+        }
+      InvokeCommandAvailability.AccessibilityEnabled ->
+        if (ai.openclaw.app.voice.JinaAccessibilityService.current() != null) {
+          null
+        } else {
+          GatewaySession.InvokeResult.error(
+            code = "ACCESSIBILITY_NOT_ENABLED",
+            message = "ACCESSIBILITY_NOT_ENABLED: enable OpenClaw Node accessibility service in Settings",
           )
         }
     }

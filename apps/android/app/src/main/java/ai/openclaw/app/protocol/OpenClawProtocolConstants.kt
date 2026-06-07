@@ -113,6 +113,16 @@ enum class OpenClawDeviceCommand(
   Permissions("device.permissions"),
   Health("device.health"),
   Apps("device.apps"),
+  // Accessibility-driven device control (jina). Handled by AccessibilityHandler
+  // via the bound JinaAccessibilityService; advertised only when enabled.
+  AppLaunch("device.app.launch"),
+  ScreenRead("device.screen.read"),
+  ScreenTap("device.screen.tap"),
+  ScreenScroll("device.screen.scroll"),
+  TextInput("device.text.input"),
+  SystemBack("device.system.back"),
+  SystemHome("device.system.home"),
+  SystemRecents("device.system.recents"),
   ;
 
   companion object {

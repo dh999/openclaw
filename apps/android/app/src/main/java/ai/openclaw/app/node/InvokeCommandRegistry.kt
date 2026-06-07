@@ -30,6 +30,9 @@ data class NodeRuntimeFlags(
   val motionPedometerAvailable: Boolean,
   val installedAppsSharingEnabled: Boolean,
   val debugBuild: Boolean,
+  // Accessibility-driven device control (jina). Defaulted so unrelated
+  // NodeRuntimeFlags construction sites and tests stay source-compatible.
+  val accessibilityEnabled: Boolean = false,
 )
 
 /** Per-command availability gates checked before advertising invoke methods. */
@@ -46,6 +49,7 @@ enum class InvokeCommandAvailability {
   MotionPedometerAvailable,
   InstalledAppsSharingEnabled,
   DebugBuild,
+  AccessibilityEnabled,
 }
 
 /** Per-capability availability gates for the node capabilities manifest. */
@@ -199,6 +203,41 @@ object InvokeCommandRegistry {
         name = OpenClawDeviceCommand.Apps.rawValue,
         availability = InvokeCommandAvailability.InstalledAppsSharingEnabled,
       ),
+      // Accessibility-driven device control (jina). Advertised when the
+      // accessibility service is enabled; calls degrade to an
+      // ACCESSIBILITY_NOT_ENABLED error when the service is not bound.
+      InvokeCommandSpec(
+        name = OpenClawDeviceCommand.AppLaunch.rawValue,
+        availability = InvokeCommandAvailability.AccessibilityEnabled,
+      ),
+      InvokeCommandSpec(
+        name = OpenClawDeviceCommand.ScreenRead.rawValue,
+        availability = InvokeCommandAvailability.AccessibilityEnabled,
+      ),
+      InvokeCommandSpec(
+        name = OpenClawDeviceCommand.ScreenTap.rawValue,
+        availability = InvokeCommandAvailability.AccessibilityEnabled,
+      ),
+      InvokeCommandSpec(
+        name = OpenClawDeviceCommand.ScreenScroll.rawValue,
+        availability = InvokeCommandAvailability.AccessibilityEnabled,
+      ),
+      InvokeCommandSpec(
+        name = OpenClawDeviceCommand.TextInput.rawValue,
+        availability = InvokeCommandAvailability.AccessibilityEnabled,
+      ),
+      InvokeCommandSpec(
+        name = OpenClawDeviceCommand.SystemBack.rawValue,
+        availability = InvokeCommandAvailability.AccessibilityEnabled,
+      ),
+      InvokeCommandSpec(
+        name = OpenClawDeviceCommand.SystemHome.rawValue,
+        availability = InvokeCommandAvailability.AccessibilityEnabled,
+      ),
+      InvokeCommandSpec(
+        name = OpenClawDeviceCommand.SystemRecents.rawValue,
+        availability = InvokeCommandAvailability.AccessibilityEnabled,
+      ),
       InvokeCommandSpec(
         name = OpenClawNotificationsCommand.List.rawValue,
       ),
@@ -289,6 +328,7 @@ object InvokeCommandRegistry {
           InvokeCommandAvailability.MotionPedometerAvailable -> flags.motionPedometerAvailable
           InvokeCommandAvailability.InstalledAppsSharingEnabled -> flags.installedAppsSharingEnabled
           InvokeCommandAvailability.DebugBuild -> flags.debugBuild
+          InvokeCommandAvailability.AccessibilityEnabled -> flags.accessibilityEnabled
         }
       }.map { it.name }
 }

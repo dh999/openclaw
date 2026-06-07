@@ -118,6 +118,7 @@ class ConnectionManager(
       motionPedometerAvailable = motionPedometerAvailable(),
       installedAppsSharingEnabled = installedAppsSharingEnabled(),
       debugBuild = BuildConfig.DEBUG,
+      accessibilityEnabled = ai.openclaw.app.voice.JinaAccessibilityService.current() != null,
     )
 
   /** Builds the gateway-advertised node.invoke command list from current permission and feature state. */
