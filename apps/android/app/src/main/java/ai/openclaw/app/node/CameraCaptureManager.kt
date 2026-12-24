@@ -72,13 +72,13 @@ class CameraCaptureManager(
   @Volatile private var permissionRequester: PermissionRequester? = null
 
   /** Supplies the foreground Activity lifecycle required by CameraX use-case binding. */
-  fun attachLifecycleOwner(owner: LifecycleOwner) {
+  fun attachLifecycleOwner(owner: LifecycleOwner?) {
     // CameraX binds use cases to an Activity lifecycle; background services cannot capture alone.
     lifecycleOwner = owner
   }
 
   /** Supplies the Activity-owned permission launcher used by camera and microphone commands. */
-  fun attachPermissionRequester(requester: PermissionRequester) {
+  fun attachPermissionRequester(requester: PermissionRequester?) {
     // Permission prompts must be launched by the Activity that owns the ActivityResult registry.
     permissionRequester = requester
   }

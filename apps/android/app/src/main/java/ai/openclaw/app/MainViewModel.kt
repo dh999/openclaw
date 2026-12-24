@@ -56,7 +56,7 @@ class MainViewModel(
   private fun ensureRuntime(): NodeRuntime {
     runtimeRef.value?.let { return it }
     val runtime = nodeApp.ensureRuntime()
-    runtime.setForeground(foreground)
+    if (!BuildConfig.JINA_KIOSK_MODE) runtime.setForeground(foreground)
     runtimeRef.value = runtime
     return runtime
   }
@@ -218,6 +218,7 @@ class MainViewModel(
     owner: LifecycleOwner,
     permissionRequester: PermissionRequester,
   ) {
+    if (BuildConfig.JINA_KIOSK_MODE) return // NodeApp selects the surviving Activity centrally.
     val runtime = runtimeRef.value ?: return
     runtime.camera.attachLifecycleOwner(owner)
     runtime.camera.attachPermissionRequester(permissionRequester)
@@ -232,7 +233,7 @@ class MainViewModel(
     if (value && prefs.onboardingCompleted.value) {
       queueRuntimeStartup()
     }
-    runtimeRef.value?.setForeground(value)
+    if (!BuildConfig.JINA_KIOSK_MODE) runtimeRef.value?.setForeground(value)
   }
 
   fun setDisplayName(value: String) {

@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui
 
+import ai.openclaw.app.BuildConfig
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.VoiceCaptureMode
 import ai.openclaw.app.ui.design.ClawPanel
@@ -83,6 +84,10 @@ fun VoiceScreen(
   onOpenGatewaySettings: () -> Unit,
   onOpenVoiceSettings: () -> Unit,
 ) {
+  if (BuildConfig.JINA_KIOSK_MODE) {
+    Text("음성 대화는 지나 얼굴 화면에서 이용해 주세요.", modifier = Modifier.fillMaxSize().padding(24.dp))
+    return
+  }
   val context = LocalContext.current
   val gatewayStatus by viewModel.statusText.collectAsState()
   val voiceCaptureMode by viewModel.voiceCaptureMode.collectAsState()

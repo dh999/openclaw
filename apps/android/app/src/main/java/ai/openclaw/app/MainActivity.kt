@@ -35,9 +35,10 @@ import kotlinx.coroutines.withContext
 /**
  * Main Android activity that owns Compose UI attachment and runtime UI wiring.
  */
-class MainActivity : ComponentActivity() {
+class MainActivity : ComponentActivity(), NodeUiOwner {
   private val viewModel: MainViewModel by viewModels()
   private lateinit var permissionRequester: PermissionRequester
+  override val nodePermissionRequester: PermissionRequester get() = permissionRequester
   private var initializedViewModel: MainViewModel? = null
   private var didAttachRuntimeUi = false
   private var didStartNodeService = false
@@ -74,6 +75,9 @@ class MainActivity : ComponentActivity() {
     super.onStart()
     foreground = true
     initializedViewModel?.setForeground(true)
+    if (BuildConfig.JINA_KIOSK_MODE) {
+      initializedViewModel?.attachRuntimeUi(owner = this, permissionRequester = permissionRequester)
+    }
   }
 
   override fun onStop() {

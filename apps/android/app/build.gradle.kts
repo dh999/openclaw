@@ -63,6 +63,7 @@ android {
 
   defaultConfig {
     applicationId = "ai.openclaw.app"
+    buildConfigField("boolean", "JINA_KIOSK_MODE", "false")
     minSdk = 31
     targetSdk = 36
     versionCode = 2026060201
@@ -78,10 +79,26 @@ android {
   productFlavors {
     create("play") {
       dimension = "store"
+      isDefault = true
     }
     create("thirdParty") {
       dimension = "store"
     }
+    create("jina") {
+      dimension = "store"
+      applicationId = "world.jina.agent"
+      buildConfigField("boolean", "JINA_KIOSK_MODE", "true")
+      testInstrumentationRunner = "ai.openclaw.app.JinaTlsInstrumentation"
+      versionCode = 2026122403
+      versionName = "0.1.2-v4"
+      buildConfigField("String", "JINA_UI_ORIGIN", "\"https://192.168.1.36:19150\"")
+    }
+  }
+
+  sourceSets.getByName("jina").kotlin.directories.add("src/thirdParty/java")
+  listOf("play", "thirdParty").forEach { flavor ->
+    sourceSets.getByName(flavor).assets.directories.add("src/nativeSpeech/assets")
+    sourceSets.getByName(flavor).jniLibs.directories.add("src/nativeSpeech/jniLibs")
   }
 
   buildTypes {
@@ -275,6 +292,19 @@ androidComponents {
     }
     tasks.matching { it.name == minifyTaskName }.configureEach {
       dependsOn(stripTask)
+    }
+  }
+}
+
+// Speech inputs are local/untracked. Fail explicitly in older populated checkouts.
+tasks.matching { it.name.startsWith("preJina") && it.name.endsWith("Build") }.configureEach {
+  val legacyModels = fileTree("src/main/assets/whisper") { include("**/*.bin") }
+  val legacyJni = fileTree("src/main/jniLibs") { include("**/libwhisper*.so", "**/libggml*.so", "**/libomp.so") }
+  doFirst {
+    check(legacyModels.isEmpty && legacyJni.isEmpty) {
+      "Move local Whisper assets from src/main/assets/whisper to src/nativeSpeech/assets/whisper, " +
+        "and Whisper/ggml JNI libraries from src/main/jniLibs to src/nativeSpeech/jniLibs. " +
+        "play/thirdParty include nativeSpeech; Jina must not package unused native speech data."
     }
   }
 }

@@ -580,7 +580,7 @@ class SmsManager(
 
   fun hasTelephonyFeature(): Boolean = context.packageManager?.hasSystemFeature(PackageManager.FEATURE_TELEPHONY) == true
 
-  fun attachPermissionRequester(requester: PermissionRequester) {
+  fun attachPermissionRequester(requester: PermissionRequester?) {
     permissionRequester = requester
   }
 

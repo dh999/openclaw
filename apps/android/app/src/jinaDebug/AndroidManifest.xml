@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <application>
+        <!-- The generic debug voice test entry point can reconfigure a gateway.
+             Keep it out of the phone-installed Jina variant. -->
+        <receiver android:name="ai.openclaw.app.VoiceE2eReceiver" tools:node="remove" />
+        <service android:name="ai.openclaw.app.VoiceE2eService" tools:node="remove" />
+    </application>
+</manifest>

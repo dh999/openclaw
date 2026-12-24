@@ -36,7 +36,7 @@ class SmsManager(
   )
 
   fun attachPermissionRequester(
-    @Suppress("unused") requester: PermissionRequester,
+    @Suppress("unused") requester: PermissionRequester?,
   ) {
   }
 

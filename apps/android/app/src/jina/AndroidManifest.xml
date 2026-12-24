@@ -1,0 +1,26 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <application android:label="지나" android:icon="@drawable/jina_launcher" android:roundIcon="@drawable/jina_launcher" tools:replace="android:label,android:icon,android:roundIcon">
+        <service android:name="ai.openclaw.app.voice.JinaQuickTileService" tools:node="remove" />
+        <activity android:name="ai.openclaw.app.MainActivity" android:exported="true">
+            <intent-filter tools:node="removeAll" />
+            <meta-data android:name="android.app.shortcuts" tools:node="remove" />
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <action android:name="ai.openclaw.app.action.ASK_OPENCLAW" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity android:name="ai.openclaw.app.JinaActivity" android:exported="true" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density">
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/jina_shortcuts" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

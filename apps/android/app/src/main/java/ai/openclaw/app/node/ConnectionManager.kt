@@ -122,10 +122,14 @@ class ConnectionManager(
     )
 
   /** Builds the gateway-advertised node.invoke command list from current permission and feature state. */
-  fun buildInvokeCommands(): List<String> = InvokeCommandRegistry.advertisedCommands(runtimeFlags())
+  fun buildInvokeCommands(): List<String> = InvokeCommandRegistry.advertisedCommands(runtimeFlags()).filterNot {
+    BuildConfig.JINA_KIOSK_MODE && it.startsWith("talk.ptt.")
+  }
 
   /** Builds the gateway-advertised capability list from current permission and feature state. */
-  fun buildCapabilities(): List<String> = InvokeCommandRegistry.advertisedCapabilities(runtimeFlags())
+  fun buildCapabilities(): List<String> = InvokeCommandRegistry.advertisedCapabilities(runtimeFlags()).filterNot {
+    BuildConfig.JINA_KIOSK_MODE && it == "talk"
+  }
 
   /**
    * Debug Android builds advertise a dev version so gateway logs do not look like release clients.

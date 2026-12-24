@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+  <!-- This app is primarily used on a trusted tailnet; allow cleartext for IP-based endpoints too. -->
+  <base-config cleartextTrafficPermitted="true" tools:ignore="InsecureBaseConfiguration" />
+  <!-- Allow HTTP for tailnet/local dev endpoints (e.g. canvas/background web). -->
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="true">openclaw.local</domain>
+  </domain-config>
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="true">ts.net</domain>
+  </domain-config>
+  <!-- Trust is host-scoped; retain inherited LAN cleartext policy for the gateway on port 18789.
+       JinaActivity separately enforces the kiosk HTTPS scheme and port 19150. -->
+  <domain-config>
+    <domain includeSubdomains="false">192.168.1.36</domain>
+    <trust-anchors>
+      <certificates src="@raw/jina_kiosk_cert" overridePins="false" />
+    </trust-anchors>
+    <!-- Home appliance trust is deliberately replaced through a verified APK update on rotation. -->
+    <pin-set tools:ignore="MissingBackupPin">
+      <pin digest="SHA-256">3qqLZNYkV9RuSbeRpBSUIeBrDJifjcHnQr3P1OzOHGU=</pin>
+    </pin-set>
+  </domain-config>
+</network-security-config>

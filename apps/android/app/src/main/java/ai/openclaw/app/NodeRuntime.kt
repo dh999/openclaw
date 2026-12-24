@@ -414,7 +414,7 @@ class NodeRuntime(
   private val _healthLogsErrorText = MutableStateFlow<String?>(null)
   val healthLogsErrorText: StateFlow<String?> = _healthLogsErrorText.asStateFlow()
 
-  private val _isForeground = MutableStateFlow(true)
+  private val _isForeground = MutableStateFlow(!BuildConfig.JINA_KIOSK_MODE)
   val isForeground: StateFlow<Boolean> = _isForeground.asStateFlow()
 
   private var didAutoRequestCanvasRehydrate = false
@@ -1001,6 +1001,7 @@ class NodeRuntime(
 
   /** Updates foreground state and triggers reconnect/presence behavior on app visibility changes. */
   fun setForeground(value: Boolean) {
+    if (BuildConfig.JINA_KIOSK_MODE && _isForeground.value == value) return
     _isForeground.value = value
     if (value) {
       reconnectPreferredGatewayOnForeground()
@@ -1245,6 +1246,7 @@ class NodeRuntime(
     }
 
   private suspend fun prepareTalkCapture() {
+    check(!BuildConfig.JINA_KIOSK_MODE) { "UNAVAILABLE: 음성 대화는 지나 얼굴 화면에서 이용해 주세요" }
     if (!hasRecordAudioPermission()) {
       throw IllegalStateException("MIC_PERMISSION_REQUIRED: grant Microphone permission")
     }
@@ -1405,6 +1407,7 @@ class NodeRuntime(
     mode: VoiceCaptureMode,
     persistManualMic: Boolean = true,
   ) {
+    if (BuildConfig.JINA_KIOSK_MODE && mode != VoiceCaptureMode.Off) return
     if (mode == VoiceCaptureMode.TalkMode && !hasRecordAudioPermission()) {
       _voiceCaptureMode.value = VoiceCaptureMode.Off
       externalAudioCaptureActive.value = false
