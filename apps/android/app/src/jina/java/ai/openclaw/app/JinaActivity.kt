@@ -68,6 +68,8 @@ class JinaActivity :
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    // Web audio plays on media even when microphone capture enables communication mode.
+    volumeControlStream = android.media.AudioManager.STREAM_MUSIC
     nodeRequester = PermissionRequester(this)
     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     val root =
