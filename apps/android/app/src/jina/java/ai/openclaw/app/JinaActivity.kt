@@ -41,6 +41,18 @@ class JinaActivity :
   private lateinit var nodeRequester: PermissionRequester
   override val nodePermissionRequester: PermissionRequester get() = nodeRequester
   private var web: WebView? = null
+  private lateinit var toolbar: LinearLayout
+  private lateinit var corner: Button
+
+  private fun hideToolbar() {
+    toolbar.visibility = View.GONE
+    corner.visibility = View.VISIBLE
+  }
+
+  private fun showToolbar() {
+    toolbar.visibility = View.VISIBLE
+    corner.visibility = View.GONE
+  }
   private lateinit var host: FrameLayout
   private lateinit var status: TextView
   private lateinit var permissionButton: Button
@@ -62,9 +74,8 @@ class JinaActivity :
       LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setBackgroundColor(Color.rgb(19, 28, 27))
-        fitsSystemWindows = true
       }
-    val toolbar = LinearLayout(this)
+    toolbar = LinearLayout(this).apply { visibility = View.GONE }
     toolbar.addView(
       Button(this).apply {
         text = "지나 · 설정"
@@ -76,6 +87,13 @@ class JinaActivity :
       Button(this).apply {
         text = "새로고침"
         setOnClickListener { reload() }
+      },
+      LinearLayout.LayoutParams(0, 48.dp, 1f),
+    )
+    toolbar.addView(
+      Button(this).apply {
+        text = "닫기"
+        setOnClickListener { hideToolbar() }
       },
       LinearLayout.LayoutParams(0, 48.dp, 1f),
     )
@@ -95,13 +113,32 @@ class JinaActivity :
     root.addView(permissionButton)
     host = FrameLayout(this)
     root.addView(host, LinearLayout.LayoutParams(-1, 0, 1f))
-    setContentView(root)
+    // A small explicit control keeps settings discoverable without a toolbar
+    // covering the face. The outer frame owns insets for both content and control.
+    corner = Button(this).apply {
+      text = "⚙"
+      textSize = 18f
+      alpha = 0.45f
+      contentDescription = "지나 설정과 새로고침 표시"
+      setPadding(0, 0, 0, 0)
+      minimumWidth = 0
+      minimumHeight = 0
+      setOnClickListener { showToolbar() }
+    }
+    val frame = FrameLayout(this).apply {
+      setBackgroundColor(Color.rgb(19, 28, 27))
+      fitsSystemWindows = true
+      addView(root, FrameLayout.LayoutParams(-1, -1))
+      addView(corner, FrameLayout.LayoutParams(48.dp, 48.dp, android.view.Gravity.BOTTOM or android.view.Gravity.END))
+    }
+    setContentView(frame)
     updatePermissionButton()
   }
 
   private val Int.dp: Int get() = (this * resources.displayMetrics.density).toInt()
 
   private fun showStatus(message: String) {
+    showToolbar()
     status.text = message
     status.visibility = View.VISIBLE
   }
@@ -294,6 +331,9 @@ class JinaActivity :
       return
     }
     if (web != null) return
+    if (status.visibility == View.VISIBLE) {
+      hideToolbar()
+    }
     status.visibility = View.GONE
     val next = createWeb()
     web = next
@@ -311,6 +351,7 @@ class JinaActivity :
   }
 
   private fun reload() {
+    hideToolbar()
     releaseWeb()
     syncWeb()
   }
@@ -386,6 +427,7 @@ class JinaActivity :
   }
 
   override fun onStop() {
+    hideToolbar()
     started = false
     topResumed = false
     focused = false
