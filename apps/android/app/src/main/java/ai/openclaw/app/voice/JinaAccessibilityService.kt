@@ -3,6 +3,7 @@ package ai.openclaw.app.voice
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.graphics.Rect
 import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
@@ -69,12 +70,14 @@ class JinaAccessibilityService : AccessibilityService() {
    * nodes (anything with text, content description, or a clickable role).
    * Used so the LLM can refer to UI elements by their visible text.
    */
-  fun readScreen(maxNodes: Int = 80): List<UiNodeSnapshot> {
-    val root = rootInActiveWindow ?: return emptyList()
+  fun readScreen(maxNodes: Int = 80): UiScreenSnapshot {
+    val root = rootInActiveWindow ?: return UiScreenSnapshot(null, emptyList())
     val out = ArrayList<UiNodeSnapshot>(maxNodes)
     val visited = HashSet<AccessibilityNodeInfo>()
+    // Capture app identity and nodes from one root; a second root read could describe another window.
+    val packageName = root.packageName?.toString()?.takeIf { it.isNotBlank() }
     walk(root, visited, out, maxNodes)
-    return out
+    return UiScreenSnapshot(packageName, out)
   }
 
   /**
@@ -92,12 +95,13 @@ class JinaAccessibilityService : AccessibilityService() {
    */
   fun setTextOnFocused(text: String): Boolean {
     val node = findFocusedEditable() ?: return false
-    val args = Bundle().apply {
-      putCharSequence(
-        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
-        text,
-      )
-    }
+    val args =
+      Bundle().apply {
+        putCharSequence(
+          AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+          text,
+        )
+      }
     return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
   }
 
@@ -121,12 +125,14 @@ class JinaAccessibilityService : AccessibilityService() {
       }
       else -> return false
     }
-    val path = Path().apply {
-      moveTo(midX, startY)
-      lineTo(midX, endY)
-    }
+    val path =
+      Path().apply {
+        moveTo(midX, startY)
+        lineTo(midX, endY)
+      }
     val gesture =
-      GestureDescription.Builder()
+      GestureDescription
+        .Builder()
         .addStroke(GestureDescription.StrokeDescription(path, 0L, 250L))
         .build()
     return dispatchGesture(gesture, null, null)
@@ -172,7 +178,9 @@ class JinaAccessibilityService : AccessibilityService() {
     val desc = node.contentDescription?.toString()?.takeIf { it.isNotBlank() }
     val viewId = node.viewIdResourceName
     val clickable = node.isClickable || node.isLongClickable
-    if (text != null || desc != null || clickable) {
+    if (text != null || desc != null || clickable || node.isEditable) {
+      val bounds = Rect()
+      node.getBoundsInScreen(bounds)
       out.add(
         UiNodeSnapshot(
           text = text,
@@ -181,6 +189,7 @@ class JinaAccessibilityService : AccessibilityService() {
           clickable = clickable,
           editable = node.isEditable,
           className = node.className?.toString(),
+          bounds = bounds,
         ),
       )
     }
@@ -248,6 +257,12 @@ class JinaAccessibilityService : AccessibilityService() {
   }
 }
 
+/** App identity and nodes belong to the same active-window read. Null means no app was identified. */
+data class UiScreenSnapshot(
+  val packageName: String?,
+  val nodes: List<UiNodeSnapshot>,
+)
+
 /** Lightweight serialisable snapshot of one UI node. */
 data class UiNodeSnapshot(
   val text: String?,
@@ -256,4 +271,5 @@ data class UiNodeSnapshot(
   val clickable: Boolean,
   val editable: Boolean,
   val className: String?,
+  val bounds: Rect,
 )

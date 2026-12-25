@@ -1,4 +1,5 @@
 package ai.openclaw.app.node
+
 import ai.openclaw.app.gateway.GatewaySession
 import ai.openclaw.app.voice.JinaAccessibilityService
 import org.json.JSONArray
@@ -27,10 +28,12 @@ class AccessibilityHandler {
           "drive the phone.",
     )
 
-  private fun ok(json: String? = null): GatewaySession.InvokeResult =
-    GatewaySession.InvokeResult.ok(json)
+  private fun ok(json: String? = null): GatewaySession.InvokeResult = GatewaySession.InvokeResult.ok(json)
 
-  private fun stringArg(paramsJson: String?, key: String): String? {
+  private fun stringArg(
+    paramsJson: String?,
+    key: String,
+  ): String? {
     if (paramsJson.isNullOrBlank()) return null
     return runCatching { JSONObject(paramsJson).optString(key, "") }
       .getOrNull()
@@ -58,10 +61,20 @@ class AccessibilityHandler {
 
   fun handleScreenRead(paramsJson: String?): GatewaySession.InvokeResult {
     val svc = service() ?: return notEnabled()
-    val nodes = svc.readScreen(maxNodes = 60)
+    val screen = svc.readScreen(maxNodes = 60)
     val arr = JSONArray()
-    for (n in nodes) {
+    for ((index, n) in screen.nodes.withIndex()) {
       val obj = JSONObject()
+      obj.put("index", index)
+      obj.put(
+        "bounds",
+        JSONObject().apply {
+          put("left", n.bounds.left)
+          put("top", n.bounds.top)
+          put("right", n.bounds.right)
+          put("bottom", n.bounds.bottom)
+        },
+      )
       n.text?.let { obj.put("text", it) }
       n.contentDescription?.let { obj.put("desc", it) }
       n.viewId?.let { obj.put("id", it) }
@@ -70,7 +83,11 @@ class AccessibilityHandler {
       n.className?.let { obj.put("class", it) }
       arr.put(obj)
     }
-    val payload = JSONObject().apply { put("nodes", arr) }
+    val payload =
+      JSONObject().apply {
+        put("packageName", screen.packageName ?: JSONObject.NULL)
+        put("nodes", arr)
+      }
     return ok(payload.toString())
   }
 
@@ -139,28 +156,37 @@ class AccessibilityHandler {
 
   fun handleSystemBack(): GatewaySession.InvokeResult {
     val svc = service() ?: return notEnabled()
-    return if (svc.pressBack()) ok("""{"ok":true}""")
-    else GatewaySession.InvokeResult.error(
-      code = "GESTURE_FAILED",
-      message = "GESTURE_FAILED: back action rejected",
-    )
+    return if (svc.pressBack()) {
+      ok("""{"ok":true}""")
+    } else {
+      GatewaySession.InvokeResult.error(
+        code = "GESTURE_FAILED",
+        message = "GESTURE_FAILED: back action rejected",
+      )
+    }
   }
 
   fun handleSystemHome(): GatewaySession.InvokeResult {
     val svc = service() ?: return notEnabled()
-    return if (svc.pressHome()) ok("""{"ok":true}""")
-    else GatewaySession.InvokeResult.error(
-      code = "GESTURE_FAILED",
-      message = "GESTURE_FAILED: home action rejected",
-    )
+    return if (svc.pressHome()) {
+      ok("""{"ok":true}""")
+    } else {
+      GatewaySession.InvokeResult.error(
+        code = "GESTURE_FAILED",
+        message = "GESTURE_FAILED: home action rejected",
+      )
+    }
   }
 
   fun handleSystemRecents(): GatewaySession.InvokeResult {
     val svc = service() ?: return notEnabled()
-    return if (svc.pressRecents()) ok("""{"ok":true}""")
-    else GatewaySession.InvokeResult.error(
-      code = "GESTURE_FAILED",
-      message = "GESTURE_FAILED: recents action rejected",
-    )
+    return if (svc.pressRecents()) {
+      ok("""{"ok":true}""")
+    } else {
+      GatewaySession.InvokeResult.error(
+        code = "GESTURE_FAILED",
+        message = "GESTURE_FAILED: recents action rejected",
+      )
+    }
   }
 }
