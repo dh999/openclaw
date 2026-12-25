@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
     <application android:label="지나" android:icon="@drawable/jina_launcher" android:roundIcon="@drawable/jina_launcher" tools:replace="android:label,android:icon,android:roundIcon">
+        <service android:name="ai.openclaw.app.JinaWakeService" android:exported="false" android:foregroundServiceType="microphone" />
         <service android:name="ai.openclaw.app.voice.JinaQuickTileService" tools:node="remove" />
         <activity android:name="ai.openclaw.app.MainActivity" android:exported="true">
             <intent-filter tools:node="removeAll" />

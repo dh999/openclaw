@@ -129,6 +129,90 @@ class JinaActivityLifecycleTest {
     controller.pause().stop().destroy()
   }
 
+  @Test
+  fun pendingWakeDefersForegroundAudioUntilHandoffFinishes() {
+    shadowOf(org.robolectric.RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+    val controller = Robolectric.buildActivity(JinaActivity::class.java).setup()
+    val activity = controller.get()
+    activity.onWindowFocusChanged(true)
+    activity.onTopResumedActivityChanged(true)
+    val web = requireNotNull(findWebView(activity.findViewById(android.R.id.content)))
+    val request = MediaRequest(BuildConfig.JINA_UI_ORIGIN)
+    JinaWakeState.pending.offer("지나야 불 켜줘", android.os.SystemClock.elapsedRealtime())
+    requireNotNull(web.webChromeClient).onPermissionRequest(request)
+    shadowOf(android.os.Looper.getMainLooper()).idle()
+    org.junit.Assert.assertFalse(request.granted)
+    org.junit.Assert.assertFalse(request.denied)
+    JinaWakeState.pending.clear()
+    shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+    org.junit.Assert.assertTrue(request.granted)
+    controller.pause().stop().destroy()
+  }
+
+  @Test
+  fun nativeSubmissionReceiptReleasesMicrophoneWithoutWaitingForIt() {
+    shadowOf(org.robolectric.RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+    val controller = Robolectric.buildActivity(JinaActivity::class.java).setup()
+    val activity = controller.get()
+    activity.onWindowFocusChanged(true)
+    activity.onTopResumedActivityChanged(true)
+    val web = requireNotNull(findWebView(activity.findViewById(android.R.id.content)))
+    val request = MediaRequest(BuildConfig.JINA_UI_ORIGIN)
+    val now = android.os.SystemClock.elapsedRealtime()
+    JinaWakeState.pending.offer("지나야 불 켜줘", now)
+    val phrase = requireNotNull(JinaWakeState.pending.peek(now))
+    requireNotNull(web.webChromeClient).onPermissionRequest(request)
+    shadowOf(android.os.Looper.getMainLooper()).idle()
+    org.junit.Assert.assertFalse(request.granted)
+    org.junit.Assert.assertTrue(JinaWakeState.pending.begin(phrase, now))
+    val id = requireNotNull(JinaWakeState.pending.token(phrase))
+    org.junit.Assert.assertTrue(JinaWakeState.pending.canInvoke(id, now))
+    shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+    org.junit.Assert.assertFalse(request.granted)
+    org.junit.Assert.assertNotNull(JinaWakeState.pending.peek(android.os.SystemClock.elapsedRealtime()))
+    JinaWakeState.pending.finishAttempt(id, true)
+    shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+    org.junit.Assert.assertTrue(request.granted)
+    controller.pause().stop().destroy()
+  }
+
+  @Test
+  fun returningFocusShowsUncertainDeliveryWithoutReloadingPage() {
+    val controller = Robolectric.buildActivity(JinaActivity::class.java).setup()
+    val activity = controller.get()
+    activity.onTopResumedActivityChanged(true)
+    activity.onWindowFocusChanged(false)
+    JinaWakeState.uncertainDelivery = true
+    activity.onWindowFocusChanged(true)
+    org.junit.Assert.assertFalse(JinaWakeState.uncertainDelivery)
+    org.junit.Assert.assertTrue(
+      org.robolectric.shadows.ShadowToast
+        .getTextOfLatestToast()
+        .contains("전달됐는지"),
+    )
+    controller.pause().stop().destroy()
+  }
+
+  @Test
+  fun releasingPageDeniesDeferredAudioInsteadOfGrantingLater() {
+    shadowOf(org.robolectric.RuntimeEnvironment.getApplication()).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+    val controller = Robolectric.buildActivity(JinaActivity::class.java).setup()
+    val activity = controller.get()
+    activity.onWindowFocusChanged(true)
+    activity.onTopResumedActivityChanged(true)
+    val web = requireNotNull(findWebView(activity.findViewById(android.R.id.content)))
+    val request = MediaRequest(BuildConfig.JINA_UI_ORIGIN)
+    JinaWakeState.pending.offer("지나야", android.os.SystemClock.elapsedRealtime())
+    requireNotNull(web.webChromeClient).onPermissionRequest(request)
+    shadowOf(android.os.Looper.getMainLooper()).idle()
+    activity.onTopResumedActivityChanged(false)
+    JinaWakeState.pending.clear()
+    shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+    org.junit.Assert.assertFalse(request.granted)
+    org.junit.Assert.assertTrue(request.denied)
+    controller.pause().stop().destroy()
+  }
+
   private fun findPermissionButton(view: View): android.widget.Button? {
     if (view is android.widget.Button && view.text == "마이크·카메라 허용") return view
     if (view is ViewGroup) for (index in 0 until view.childCount) findPermissionButton(view.getChildAt(index))?.let { return it }

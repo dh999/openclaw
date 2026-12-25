@@ -121,6 +121,8 @@ class NodeRuntime(
   private val json = Json { ignoreUnknownKeys = true }
 
   private val externalAudioCaptureActive = MutableStateFlow(false)
+  val hasExternalAudioCapture: Boolean get() = externalAudioCaptureActive.value
+  val hasCameraCapture: Boolean get() = cameraHandler.captureActive
   private val _voiceCaptureMode = MutableStateFlow(VoiceCaptureMode.Off)
   val voiceCaptureMode: StateFlow<VoiceCaptureMode> = _voiceCaptureMode.asStateFlow()
 
@@ -664,7 +666,9 @@ class NodeRuntime(
       onStoppedByRelay = { finishTalkModeAfterRelayClose() },
       // On-device Korean STT for push-to-talk; falls back to the platform
       // recognizer automatically when the whisper model asset is absent.
-      whisperStt = ai.openclaw.app.voice.WhisperSttEngine(appContext),
+      whisperStt =
+        ai.openclaw.app.voice
+          .WhisperSttEngine(appContext),
     )
   }
 
@@ -678,11 +682,12 @@ class NodeRuntime(
   fun startScreenShare(projection: android.media.projection.MediaProjection) {
     stopScreenShare()
     screenSampler =
-      ai.openclaw.app.voice.JinaLiveScreenSampler(
-        context = appContext,
-        mediaProjection = projection,
-        onFrame = { jpeg -> talkMode.sendVideoFrame(jpeg) },
-      ).also { it.start() }
+      ai.openclaw.app.voice
+        .JinaLiveScreenSampler(
+          context = appContext,
+          mediaProjection = projection,
+          onFrame = { jpeg -> talkMode.sendVideoFrame(jpeg) },
+        ).also { it.start() }
   }
 
   /** Stops screen-frame streaming. */

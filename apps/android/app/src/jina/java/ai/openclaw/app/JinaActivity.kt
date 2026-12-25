@@ -30,9 +30,16 @@ import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
+import kotlin.coroutines.resume
 
 /** Jina's face is the entry point; node management lives under settings. */
 class JinaActivity :
@@ -41,6 +48,16 @@ class JinaActivity :
   private lateinit var nodeRequester: PermissionRequester
   override val nodePermissionRequester: PermissionRequester get() = nodeRequester
   private var web: WebView? = null
+  private var wakeDelivery: Job? = null
+  private var wakeMicRelease: Job? = null
+  private var wakeAudioRelease: Job? = null
+  private val deferredWakeAudio = mutableMapOf<PermissionRequest, WebView>()
+  private var wakeAttempt: String? = null
+
+  @Volatile private var wakeGateForeground = false
+  private var wakeAuthMonitor: Job? = null
+  private val wakeAuthReads = mutableSetOf<Job>()
+  private val wakeAuthMutex = Mutex()
   private lateinit var toolbar: LinearLayout
   private lateinit var corner: Button
 
@@ -53,6 +70,7 @@ class JinaActivity :
     toolbar.visibility = View.VISIBLE
     corner.visibility = View.GONE
   }
+
   private lateinit var host: FrameLayout
   private lateinit var status: TextView
   private lateinit var permissionButton: Button
@@ -117,23 +135,28 @@ class JinaActivity :
     root.addView(host, LinearLayout.LayoutParams(-1, 0, 1f))
     // A small explicit control keeps settings discoverable without a toolbar
     // covering the face. The outer frame owns insets for both content and control.
-    corner = Button(this).apply {
-      text = "⚙"
-      textSize = 18f
-      alpha = 0.45f
-      contentDescription = "지나 설정과 새로고침 표시"
-      setPadding(0, 0, 0, 0)
-      minimumWidth = 0
-      minimumHeight = 0
-      setOnClickListener { showToolbar() }
-    }
-    val frame = FrameLayout(this).apply {
-      setBackgroundColor(Color.rgb(19, 28, 27))
-      fitsSystemWindows = true
-      addView(root, FrameLayout.LayoutParams(-1, -1))
-      addView(corner, FrameLayout.LayoutParams(48.dp, 48.dp, android.view.Gravity.BOTTOM or android.view.Gravity.END))
-    }
+    corner =
+      Button(this).apply {
+        text = "⚙"
+        textSize = 18f
+        alpha = 0.45f
+        contentDescription = "지나 설정과 새로고침 표시"
+        setPadding(0, 0, 0, 0)
+        minimumWidth = 0
+        minimumHeight = 0
+        setOnClickListener { showToolbar() }
+      }
+    val frame =
+      FrameLayout(this).apply {
+        setBackgroundColor(Color.rgb(19, 28, 27))
+        fitsSystemWindows = true
+        addView(root, FrameLayout.LayoutParams(-1, -1))
+        addView(corner, FrameLayout.LayoutParams(48.dp, 48.dp, android.view.Gravity.BOTTOM or android.view.Gravity.END))
+      }
     setContentView(frame)
+    lifecycleScope.launch {
+      JinaWakeState.capturing.collect { capturing -> if (!capturing) syncWeb() }
+    }
     updatePermissionButton()
   }
 
@@ -191,6 +214,38 @@ class JinaActivity :
   // this session from the general OpenClaw app; Canvas is not an untrusted tenant.
   private fun createWeb(): WebView =
     WebView(this).apply {
+      // Boolean invocation gate only: cannot enable capture, execute actions, or reveal secrets.
+      // Unpredictable per-phrase IDs bind queued scripts to the live native handoff and monotonic TTL.
+      addJavascriptInterface(
+        object {
+          @android.webkit.JavascriptInterface
+          fun isAllowed(id: String): Boolean {
+            if (!JinaWakeService.enabled(this@JinaActivity) || !JinaWakeService.canRun(this@JinaActivity)) {
+              JinaWakeService.setEnabled(this@JinaActivity, false)
+              JinaWakeService.stop(this@JinaActivity)
+              return false
+            }
+            val audio = getSystemService(android.media.AudioManager::class.java)
+            val nodeCapturing = (application as? NodeApp)?.peekRuntime()?.let { it.hasExternalAudioCapture || it.hasCameraCapture } == true
+            return wakeGateForeground &&
+              getSystemService(android.os.PowerManager::class.java).isInteractive &&
+              audio.mode == android.media.AudioManager.MODE_NORMAL &&
+              !nodeCapturing &&
+              JinaWakeState.pending.canInvoke(id, android.os.SystemClock.elapsedRealtime())
+          }
+
+          @android.webkit.JavascriptInterface
+          fun maySubmit(id: String): Boolean =
+            wakeGateForeground &&
+              JinaWakeService.enabled(this@JinaActivity) &&
+              JinaWakeService.canRun(this@JinaActivity) &&
+              getSystemService(android.media.AudioManager::class.java).mode == android.media.AudioManager.MODE_NORMAL &&
+              getSystemService(android.os.PowerManager::class.java).isInteractive &&
+              (application as? NodeApp)?.peekRuntime()?.let { !it.hasExternalAudioCapture && !it.hasCameraCapture } != false &&
+              JinaWakeState.pending.maySubmit(id, android.os.SystemClock.elapsedRealtime())
+        },
+        "JinaWakeGate",
+      )
       settings.javaScriptEnabled = true
       settings.domStorageEnabled = true
       settings.allowFileAccess = false
@@ -232,6 +287,9 @@ class JinaActivity :
             url: String?,
           ) {
             if (web !== view || !origin.allows(url)) return
+            watchWakeAuthentication(view)
+            showWakeUncertainty()
+            deliverWake(view)
             val requestedRoom = pendingRoom ?: return
             view.evaluateJavascript("localStorage.getItem('jina-kiosk-room')") { stored ->
               if (web === view && stored == org.json.JSONObject.quote(requestedRoom) && pendingRoom == requestedRoom) {
@@ -285,6 +343,10 @@ class JinaActivity :
       // In-app dialogs retain capture; a real Activity handoff ends capture.
       webChromeClient =
         object : WebChromeClient() {
+          override fun onPermissionRequestCanceled(request: PermissionRequest) {
+            runOnUiThread { deferredWakeAudio.remove(request) }
+          }
+
           override fun onPermissionRequest(request: PermissionRequest) {
             runOnUiThread {
               val permissions =
@@ -304,7 +366,11 @@ class JinaActivity :
               val missingGrant = trustedRequest && permissions.any { it != null && !hasPermission(it) }
               val allowed = trustedRequest && isJinaForeground && !permissionDialog && !missingGrant
               if (allowed) {
-                request.grant(request.resources)
+                if (request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) && JinaWakeState.pending.peek(android.os.SystemClock.elapsedRealtime()) != null) {
+                  deferWakeAudio(this@apply, request)
+                } else {
+                  request.grant(request.resources)
+                }
               } else {
                 request.deny()
                 if (web === this@apply && this@JinaActivity.isJinaForeground && missingGrant) showStatus("마이크·카메라 허용 버튼을 누른 뒤 다시 대화를 시작해 주세요.")
@@ -314,7 +380,51 @@ class JinaActivity :
         }
     }
 
+  private fun deferWakeAudio(
+    view: WebView,
+    request: PermissionRequest,
+  ) {
+    deferredWakeAudio[request] = view
+    if (wakeAudioRelease?.isActive == true) return
+    wakeAudioRelease =
+      lifecycleScope.launch {
+        while (deferredWakeAudio.isNotEmpty() && started && !isFinishing) {
+          val runtime = (application as? NodeApp)?.peekRuntime()
+          val audioFree =
+            getSystemService(android.media.AudioManager::class.java).mode == android.media.AudioManager.MODE_NORMAL &&
+              runtime?.hasExternalAudioCapture != true &&
+              runtime?.hasCameraCapture != true
+          val grantBatch =
+            isJinaForeground &&
+              !permissionDialog &&
+              getSystemService(android.os.PowerManager::class.java).isInteractive &&
+              audioFree &&
+              JinaWakeState.pending.peek(android.os.SystemClock.elapsedRealtime()) == null
+          for ((pending, owner) in deferredWakeAudio.toMap()) {
+            val trusted = web === owner && origin.allows(owner.url) && origin.allows(pending.origin.toString())
+            val permitted =
+              pending.resources.all {
+                when (it) {
+                  PermissionRequest.RESOURCE_AUDIO_CAPTURE -> hasPermission(Manifest.permission.RECORD_AUDIO)
+                  PermissionRequest.RESOURCE_VIDEO_CAPTURE -> hasPermission(Manifest.permission.CAMERA)
+                  else -> false
+                }
+              }
+            if (!trusted || !permitted) {
+              deferredWakeAudio.remove(pending)
+              pending.deny()
+            } else if (grantBatch) {
+              deferredWakeAudio.remove(pending)
+              pending.grant(pending.resources)
+            }
+          }
+          if (deferredWakeAudio.isNotEmpty()) delay(100)
+        }
+      }
+  }
+
   private fun syncWeb() {
+    wakeGateForeground = isJinaForeground
     if (!::host.isInitialized) return
     if (!started || !topResumed || isFinishing || permissionDialog) {
       releaseWeb()
@@ -333,10 +443,22 @@ class JinaActivity :
       return
     }
     if (web != null) return
+    if (JinaWakeState.capturing.value) {
+      if (wakeMicRelease?.isActive != true) {
+        wakeMicRelease =
+          lifecycleScope.launch {
+            JinaWakeState.capturing.first { !it }
+            syncWeb()
+          }
+      }
+      return
+    }
     if (status.visibility == View.VISIBLE) {
       hideToolbar()
     }
     status.visibility = View.GONE
+    // A replacement renderer must authenticate independently of the page it replaces.
+    JinaWakeState.key = null
     val next = createWeb()
     web = next
     host.addView(next, FrameLayout.LayoutParams(-1, -1))
@@ -345,6 +467,22 @@ class JinaActivity :
   }
 
   private fun releaseWeb() {
+    wakeGateForeground = false
+    wakeAudioRelease?.cancel()
+    wakeAudioRelease = null
+    deferredWakeAudio.keys.toList().forEach { it.deny() }
+    deferredWakeAudio.clear()
+    wakeMicRelease?.cancel()
+    wakeMicRelease = null
+    wakeDelivery?.cancel()
+    wakeDelivery = null
+    wakeAuthMonitor?.cancel()
+    wakeAuthMonitor = null
+    wakeAuthReads.toList().forEach { it.cancel() }
+    wakeAuthReads.clear()
+    // Abandon only this renderer's attempt; another Activity may already own a newer one.
+    wakeAttempt?.let { if (JinaWakeState.pending.releaseAttempt(it)) JinaWakeState.uncertainDelivery = true }
+    wakeAttempt = null
     val current = web ?: return
     web = null
     // Destroy rather than navigate: beforeunload must not keep capture alive.
@@ -374,12 +512,181 @@ class JinaActivity :
       .show()
   }
 
+  private fun prepareBackgroundWake(
+    view: WebView,
+    ready: () -> Unit = {},
+  ): Job =
+    lifecycleScope
+      .launch {
+        wakeAuthMutex.withLock {
+          if (web !== view || !origin.allows(view.url) || !started || !topResumed) return@withLock
+          // One outstanding trusted renderer evaluation; no queue grows while the page is stalled.
+          suspendCancellableCoroutine<Unit> { continuation ->
+            val script = "typeof window.__jinaNativeSession === 'function' ? window.__jinaNativeSession() : null"
+            view.evaluateJavascript(script) { encoded ->
+              if (!continuation.isActive) return@evaluateJavascript
+              if (web === view && origin.allows(view.url) && started && topResumed) {
+                val session = runCatching { org.json.JSONObject(encoded) }.getOrNull()
+                val key = jinaSessionKey(session)
+                JinaWakeState.key = key
+                if (JinaWakeService.enabled(this@JinaActivity)) {
+                  if (!JinaWakeService.canRun(this@JinaActivity)) {
+                    JinaWakeService.setEnabled(this@JinaActivity, false)
+                    JinaWakeService.stop(this@JinaActivity)
+                    showStatus("백그라운드 듣기에 필요한 마이크·알림을 확인해 주세요.")
+                  } else if (key != null && !JinaWakeService.running) {
+                    JinaWakeService.start(this@JinaActivity)
+                  }
+                  // Connecting sessions clear the key and pause capture, keeping the return notification.
+                }
+                ready()
+              }
+              continuation.resume(Unit)
+            }
+          }
+        }
+      }.also { read ->
+        wakeAuthReads.add(read)
+        read.invokeOnCompletion { wakeAuthReads.remove(read) }
+      }
+
+  private fun watchWakeAuthentication(view: WebView) {
+    wakeAuthMonitor?.cancel()
+    wakeAuthMonitor = null
+    if (!JinaWakeService.enabled(this)) return
+    wakeAuthMonitor =
+      lifecycleScope.launch {
+        while (JinaWakeService.enabled(this@JinaActivity) && web === view && started && topResumed && !isFinishing && origin.allows(view.url)) {
+          if (JinaWakeService.enabled(this@JinaActivity)) prepareBackgroundWake(view).join()
+          delay(1000)
+        }
+      }
+  }
+
+  private fun deliverWake(view: WebView) {
+    // Focus and page-finished can both request delivery for the same live renderer.
+    if (wakeDelivery?.isActive == true) return
+    wakeDelivery?.cancel()
+    wakeDelivery =
+      lifecycleScope.launch {
+        var ownedAttempt: String? = null
+        try {
+          while (web === view && isJinaForeground && origin.allows(view.url)) {
+            if (!JinaWakeService.enabled(this@JinaActivity) || !JinaWakeService.canRun(this@JinaActivity)) {
+              JinaWakeService.setEnabled(this@JinaActivity, false)
+              JinaWakeService.stop(this@JinaActivity)
+              break
+            }
+            val phrase = JinaWakeState.pending.peek(android.os.SystemClock.elapsedRealtime()) ?: break
+            if (!JinaWakeState.pending.begin(phrase, android.os.SystemClock.elapsedRealtime())) {
+              delay(500)
+              continue
+            }
+            val attemptId = JinaWakeState.pending.token(phrase) ?: break
+            wakeAttempt = attemptId
+            ownedAttempt = attemptId
+            val deadline = JinaWakeState.pending.deadline(attemptId) ?: break
+
+            // Dispatch is not acknowledgment: wake() still awaits microphone setup before ws.send.
+            suspend fun evaluate(script: String): String =
+              kotlinx.coroutines.withTimeoutOrNull(maxOf(1L, deadline - android.os.SystemClock.elapsedRealtime())) {
+                suspendCancellableCoroutine { continuation ->
+                  view.evaluateJavascript(script) { result ->
+                    if (continuation.isActive) continuation.resume(result)
+                  }
+                }
+              } ?: "null"
+            val dispatched = evaluate(jinaWakeScript(phrase.text, attemptId))
+            var receipt = dispatched
+            if (dispatched == "true") {
+              receipt = "null"
+              while (web === view && started && topResumed && android.os.SystemClock.elapsedRealtime() < deadline) {
+                receipt = evaluate("window.__jinaWakeReceipt(${org.json.JSONObject.quote(attemptId)})")
+                if (receipt == "true" || receipt == "false") break
+                delay(100)
+              }
+            }
+            when {
+              receipt == "true" -> JinaWakeState.pending.finishAttempt(attemptId, true)
+              dispatched == "false" -> JinaWakeState.pending.finishAttempt(attemptId, false)
+              receipt == "false" -> {
+                // A false receipt guarantees no ws.send; reconnect can safely retry the same goal.
+                JinaWakeState.pending.finishAttempt(attemptId, false)
+              }
+              else -> {
+                if (JinaWakeState.pending.releaseAttempt(attemptId)) {
+                  JinaWakeState.uncertainDelivery = true
+                  if (web === view && isJinaForeground) {
+                    showStatus("방금 부른 말이 처리됐는지 확인하지 못했어요. 결과를 확인하고 다시 말씀해 주세요.")
+                    JinaWakeState.uncertainDelivery = false
+                  }
+                }
+              }
+            }
+            if (wakeAttempt == attemptId) wakeAttempt = null
+            ownedAttempt = null
+            if (receipt != "true") delay(500)
+          }
+        } finally {
+          ownedAttempt?.let { id ->
+            if (JinaWakeState.pending.releaseAttempt(id)) JinaWakeState.uncertainDelivery = true
+            if (wakeAttempt == id) wakeAttempt = null
+          }
+        }
+      }
+  }
+
+  private fun configureBackgroundWake() {
+    if (JinaWakeService.enabled(this)) {
+      JinaWakeService.setEnabled(this, false)
+      wakeAuthMonitor?.cancel()
+      wakeAuthMonitor = null
+      JinaWakeService.stop(this)
+      JinaWakeState.pending.clear()
+      showStatus("백그라운드 듣기를 껐어요.")
+      return
+    }
+    if (!JinaWakeService.canRun(this)) {
+      showStatus("백그라운드 듣기에는 마이크 권한과 지나 알림이 필요해요. 폰 설정에서 확인해 주세요.")
+      return
+    }
+    val current = web ?: return
+    prepareBackgroundWake(current) {
+      if (JinaWakeState.key == null) {
+        showStatus("지나 화면을 먼저 연결해 주세요.")
+        return@prepareBackgroundWake
+      }
+      AlertDialog
+        .Builder(this)
+        .setTitle("다른 앱에서도 ‘지나야’ 듣기")
+        .setMessage("앱이 뒤에 있어도 마이크를 사용해요. 짧은 말소리는 지나를 부르지 않은 대화도 최대 3초씩 집 서버로 보내 호출어인지 확인해요. 이 앱은 녹음 파일이나 받아쓴 말을 보관하지 않아요. 알림의 ‘듣기 끄기’로 중지할 수 있어요. 화면이 켜져 있고 잠금이 풀렸을 때만 동작해요. 지나 접근성이 연결돼 있어야 자동으로 앞으로 나와요. 연결이 없으면 알림을 눌러 돌아와 주세요.")
+        .setPositiveButton("켜기") { _, _ ->
+          val confirmedView = web?.takeIf { started && topResumed && origin.allows(it.url) }
+          if (confirmedView == null) {
+            showStatus("지나 화면을 다시 연결한 뒤 듣기를 켜 주세요.")
+            return@setPositiveButton
+          }
+          prepareBackgroundWake(confirmedView) {
+            if (JinaWakeService.canRun(this) && JinaWakeState.key != null) {
+              JinaWakeService.setEnabled(this, true)
+              JinaWakeService.start(this)
+              watchWakeAuthentication(confirmedView)
+            } else {
+              showStatus("지나 연결과 마이크·알림 권한을 다시 확인해 주세요. 듣기는 켜지지 않았어요.")
+            }
+          }
+        }.setNegativeButton("나중에", null)
+        .show()
+    }
+  }
+
   private fun settings() {
     AlertDialog
       .Builder(this)
       .setTitle("지나 설정")
-      .setItems(arrayOf("놓을 곳 선택", "마이크·카메라 권한", "기기 연결 관리", "오픈소스 안내")) { _, n ->
+      .setItems(arrayOf("놓을 곳 선택", "마이크·카메라 권한", "기기 연결 관리", "오픈소스 안내", "다른 앱에서도 이름 듣기 (${if (JinaWakeService.enabled(this)) "켜짐" else "꺼짐"})")) { _, n ->
         when (n) {
+          4 -> configureBackgroundWake()
           0 ->
             AlertDialog
               .Builder(this)
@@ -416,15 +723,32 @@ class JinaActivity :
     syncWeb()
   }
 
+  private fun showWakeUncertainty() {
+    if (!isJinaForeground || !JinaWakeState.uncertainDelivery) return
+    JinaWakeState.uncertainDelivery = false
+    android.widget.Toast
+      .makeText(this, "앞선 용건이 전달됐는지 확인하지 못했어요. 결과를 확인해 주세요.", android.widget.Toast.LENGTH_LONG)
+      .show()
+  }
+
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     focused = hasFocus
     syncWeb()
+    if (hasFocus) {
+      showWakeUncertainty()
+      web?.let {
+        if (wakeDelivery?.isActive != true) deliverWake(it)
+        if (wakeAuthMonitor?.isActive != true) watchWakeAuthentication(it)
+      }
+    }
   }
 
   override fun onTopResumedActivityChanged(isTopResumedActivity: Boolean) {
     super.onTopResumedActivityChanged(isTopResumedActivity)
     topResumed = isTopResumedActivity
+    if (!isTopResumedActivity) releaseWeb()
+    JinaWakeState.foreground(this, isTopResumedActivity)
     syncWeb()
   }
 
@@ -434,11 +758,13 @@ class JinaActivity :
     topResumed = false
     focused = false
     releaseWeb()
+    JinaWakeState.foreground(this, false)
     super.onStop()
   }
 
   override fun onDestroy() {
     releaseWeb()
+    JinaWakeState.foreground(this, false)
     super.onDestroy()
   }
 }

@@ -32,6 +32,11 @@ class CameraHandler(
   private val triggerCameraFlash: () -> Unit,
   private val invokeErrorFromThrowable: (err: Throwable) -> Pair<String, String>,
 ) {
+  private val captureOwners =
+    java.util.concurrent.atomic
+      .AtomicInteger(0)
+  val captureActive: Boolean get() = captureOwners.get() > 0
+
   /** Handles camera.list by exposing CameraX devices through gateway metadata. */
   suspend fun handleList(_paramsJson: String?): GatewaySession.InvokeResult =
     try {
@@ -70,6 +75,7 @@ class CameraHandler(
       logFile?.appendText("[$ts] $msg\n")
       android.util.Log.w("openclaw", "camera.snap: $msg")
     }
+    captureOwners.incrementAndGet()
     try {
       logFile?.writeText("") // clear
       camLog("starting, params=$paramsJson")
@@ -97,6 +103,8 @@ class CameraHandler(
       camLog("outer error: ${err::class.java.simpleName}: ${err.message}")
       camLog("stack: ${err.stackTraceToString().take(2000)}")
       return GatewaySession.InvokeResult.error(code = "UNAVAILABLE", message = err.message ?: "camera snap failed")
+    } finally {
+      captureOwners.decrementAndGet()
     }
   }
 
@@ -112,6 +120,7 @@ class CameraHandler(
     }
     val includeAudio = parseIncludeAudio(paramsJson) ?: true
     if (includeAudio) externalAudioCaptureActive.value = true
+    captureOwners.incrementAndGet()
     try {
       clipLogFile?.writeText("") // clear
       clipLog("starting, params=$paramsJson includeAudio=$includeAudio")
@@ -162,6 +171,7 @@ class CameraHandler(
       clipLog("stack: ${err.stackTraceToString().take(2000)}")
       return GatewaySession.InvokeResult.error(code = "UNAVAILABLE", message = err.message ?: "camera clip failed")
     } finally {
+      captureOwners.decrementAndGet()
       // Prevent talk/transcription capture from competing with camera audio after every exit path.
       if (includeAudio) externalAudioCaptureActive.value = false
     }
