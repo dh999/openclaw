@@ -64,6 +64,7 @@ internal class JinaWakeHandoff {
   data class Phrase(
     val text: String,
     val receivedAt: Long,
+    val handoffId: String? = null,
     val id: String =
       java.util.UUID
         .randomUUID()
@@ -79,10 +80,11 @@ internal class JinaWakeHandoff {
   @Synchronized fun offer(
     text: String,
     now: Long,
+    handoffId: String? = null,
   ) {
     val trimmed = text.trim().take(80)
     if (trimmed.isNotEmpty()) {
-      phrase = Phrase(trimmed, now)
+      phrase = Phrase(trimmed, now, handoffId)
       inFlight = null
       attemptToken = null
       granted = false
@@ -107,10 +109,11 @@ internal class JinaWakeHandoff {
   ): Boolean {
     if (peek(now) !== received || inFlight != null) return false
     inFlight = received
-    attemptToken =
+    val nonce =
       java.util.UUID
         .randomUUID()
         .toString()
+    attemptToken = received.handoffId?.let { "t.$it.$nonce" } ?: nonce
     granted = false
     submissionDeadline = now + 5000
     return true

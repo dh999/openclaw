@@ -141,7 +141,7 @@ class JinaWakeService : Service() {
         }
         if (!JinaWakeState.reserveCapture()) continue
         var reserved: AudioRecord? = null
-        var heard: String? = null
+        var heard: JinaWakeReply.Heard? = null
         var ownSession: Int? = null
         try {
           val recorder = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, 16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, 6400))
@@ -189,7 +189,7 @@ class JinaWakeService : Service() {
                   when (val reply = upload.await()) {
                     is JinaWakeReply.Heard -> {
                       if (competingRecorder(recorder) || nodeCapturing() || audio.mode != AudioManager.MODE_NORMAL) break
-                      heard = reply.text
+                      heard = reply
                       break
                     }
                     JinaWakeReply.Unauthorized -> {
@@ -249,7 +249,7 @@ class JinaWakeService : Service() {
               !nodeCapturing() &&
               !jinaOtherRecorder(ownSession, audio.activeRecordingConfigurations.map { it.clientAudioSessionId })
             ) {
-              JinaWakeState.pending.offer(phrase, SystemClock.elapsedRealtime())
+              JinaWakeState.pending.offer(phrase.text, SystemClock.elapsedRealtime(), phrase.handoffId)
               if (!showNotification("이름을 들었어요 · 눌러서 지나로 돌아오기")) return@withContext
               val service = JinaAccessibilityService.current()
               if (service != null) {
@@ -438,6 +438,7 @@ private class WakeServerUpdateRequired : Exception()
 internal sealed interface JinaWakeReply {
   data class Heard(
     val text: String,
+    val handoffId: String,
   ) : JinaWakeReply
 
   data object CaptureInterrupted : JinaWakeReply
@@ -459,8 +460,14 @@ internal fun jinaWakeHttpReply(
     code !in 200..299 -> JinaWakeReply.NotHeard
     else ->
       runCatching {
-        val heard = (JSONObject(body.orEmpty()).opt("heard") as? String)?.trim()?.takeIf { it.isNotEmpty() && it != "null" }?.take(80)
-        heard?.let(JinaWakeReply::Heard) ?: JinaWakeReply.NotHeard
+        val json = JSONObject(body.orEmpty())
+        val heard = (json.opt("heard") as? String)?.trim()?.takeIf { it.isNotEmpty() && it != "null" }?.take(80)
+        val handoff = (json.opt("handoff") as? String)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{12}")) }
+        when {
+          heard == null -> JinaWakeReply.NotHeard
+          handoff == null -> JinaWakeReply.ServerMissing
+          else -> JinaWakeReply.Heard(heard, handoff)
+        }
       }.getOrDefault(JinaWakeReply.NotHeard)
   }
 

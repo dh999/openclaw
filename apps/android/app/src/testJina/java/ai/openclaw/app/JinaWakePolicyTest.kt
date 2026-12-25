@@ -72,11 +72,29 @@ class JinaWakePolicyTest {
     limiter.clear()
   }
 
+  @Test fun aServerReceiptSurvivesTheAttemptWithoutBecomingSpeech() {
+    val handoff = JinaWakeHandoff()
+    handoff.offer("지나야 불 켜", 100, "abcdefghijkl")
+    val phrase = checkNotNull(handoff.peek(101))
+    assertEquals("지나야 불 켜", phrase.text)
+    assertEquals(true, handoff.begin(phrase, 101))
+    val first = checkNotNull(handoff.token(phrase))
+    assertEquals(true, first.startsWith("t.abcdefghijkl."))
+    assertEquals(true, first.length <= 64)
+    handoff.finish(phrase, false)
+    assertEquals(true, handoff.begin(phrase, 102))
+    val second = checkNotNull(handoff.token(phrase))
+    assertEquals(true, second.startsWith("t.abcdefghijkl."))
+    assertEquals(false, first == second)
+  }
+
   @Test fun aMissingPrivateEndpointIsNotAnUnrecognizedUtterance() {
     assertEquals(JinaWakeReply.ServerMissing, jinaWakeHttpReply(404, null))
     assertEquals(JinaWakeReply.Unauthorized, jinaWakeHttpReply(401, null))
     assertEquals(JinaWakeReply.NotHeard, jinaWakeHttpReply(503, null))
-    assertEquals(JinaWakeReply.Heard("지나야"), jinaWakeHttpReply(200, "{\"heard\":\"지나야\"}"))
+    assertEquals(JinaWakeReply.Heard("지나야", "abcdefghijkl"), jinaWakeHttpReply(200, "{\"heard\":\"지나야\",\"handoff\":\"abcdefghijkl\"}"))
+    assertEquals(JinaWakeReply.ServerMissing, jinaWakeHttpReply(200, "{\"heard\":\"지나야\"}"))
+    assertEquals(JinaWakeReply.ServerMissing, jinaWakeHttpReply(200, "{\"heard\":\"지나야\",\"handoff\":\"bad\"}"))
     assertEquals(JinaWakeReply.NotHeard, jinaWakeHttpReply(200, "{\"heard\":null}"))
     assertEquals(JinaWakeReply.NotHeard, jinaWakeHttpReply(200, "{\"heard\":123}"))
     assertEquals(JinaWakeReply.NotHeard, jinaWakeHttpReply(200, "not json"))
