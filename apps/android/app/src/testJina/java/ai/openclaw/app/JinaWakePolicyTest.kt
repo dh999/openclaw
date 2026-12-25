@@ -41,11 +41,12 @@ class JinaWakePolicyTest {
   }
 
   @Test fun sessionMustHaveAnAuthenticatedStringKey() {
-    assertNull(jinaSessionKey(JSONObject("{\"ready\":true,\"key\":null}")))
+    assertNull(jinaSessionKey(JSONObject("{\"ready\":true,\"key\":null,\"roleGeneration\":\"abcdefghijklmnop\"}")))
     assertNull(jinaSessionKey(JSONObject("{\"ready\":false,\"key\":\"test-key\"}")))
-    assertNull(jinaSessionKey(JSONObject("{\"ready\":true,\"key\":123}")))
-    assertNull(jinaSessionKey(JSONObject("{\"ready\":true,\"key\":\" \"}")))
-    assertEquals("test-key", jinaSessionKey(JSONObject("{\"ready\":true,\"key\":\"test-key\"}")))
+    assertNull(jinaSessionKey(JSONObject("{\"ready\":true,\"key\":123,\"roleGeneration\":\"abcdefghijklmnop\"}")))
+    assertNull(jinaSessionKey(JSONObject("{\"ready\":true,\"key\":\" \",\"roleGeneration\":\"abcdefghijklmnop\"}")))
+    assertNull(jinaSessionKey(JSONObject("{\"ready\":true,\"key\":\"test-key\"}")))
+    assertEquals("test-key", jinaSessionKey(JSONObject("{\"ready\":true,\"key\":\"test-key\",\"roleGeneration\":\"abcdefghijklmnop\"}")))
   }
 
   @Test fun uploadCooldownSurvivesAuthenticationPause() {
@@ -72,6 +73,48 @@ class JinaWakePolicyTest {
     limiter.clear()
   }
 
+  @Test fun roleAuthenticationIsAtomicAndOldRepliesCannotRevokeTheNewRole() {
+    JinaWakeState.authenticate("test-key", "abcdefghijklmnop")
+    val captured = checkNotNull(JinaWakeState.authentication())
+    JinaWakeState.authenticate("test-key", "ponmlkjihgfedcba")
+    assertEquals(false, JinaWakeState.rejectRole(captured))
+    val fresh = checkNotNull(JinaWakeState.authentication())
+    assertEquals("ponmlkjihgfedcba", fresh.roleGeneration)
+    assertEquals(true, JinaWakeState.rejectRole(fresh))
+    assertNull(JinaWakeState.authentication())
+    assertTrue(JinaWakeState.roleRefreshRequired)
+    JinaWakeState.authenticate("test-key", "invalid")
+    assertNull(JinaWakeState.key)
+    assertTrue(JinaWakeState.roleRefreshRequired)
+    JinaWakeState.authenticate("test-key", "abcdefghijklmnop")
+    assertFalse(JinaWakeState.roleRefreshRequired)
+    JinaWakeState.key = null
+  }
+
+  @Test fun roleChangeNotificationCannotClaimItIsListening() {
+    val text = jinaWakeBackgroundText(true, true)
+    assertTrue(text.contains("듣기를 멈췄어요"))
+    assertTrue(text.contains("다시 연결"))
+    assertFalse(text.contains("기다려요"))
+  }
+
+  @Test fun uploadsKeepTheRoleThatOwnedTheCapture() {
+    JinaWakeState.authenticate("test-key", "abcdefghijklmnop")
+    val captured = checkNotNull(JinaWakeState.authentication())
+    JinaWakeState.authenticate("test-key", "ponmlkjihgfedcba")
+    val request = jinaWakeRequest(captured, ByteArray(6400))
+    assertEquals("abcdefghijklmnop", request.header("X-Jina-Role"))
+    assertEquals("Bearer test-key", request.header("Authorization"))
+    assertFalse(captured == JinaWakeState.authentication())
+    JinaWakeState.key = null
+  }
+
+  @Test fun roleMetadataMustComeFromAReadyAuthenticatedSession() {
+    assertNull(jinaSessionRole(JSONObject("{\"ready\":false,\"roleGeneration\":\"abcdefghijklmnop\"}")))
+    assertNull(jinaSessionRole(JSONObject("{\"ready\":true,\"roleGeneration\":42}")))
+    assertEquals("abcdefghijklmnop", jinaSessionRole(JSONObject("{\"ready\":true,\"roleGeneration\":\"abcdefghijklmnop\"}")))
+  }
+
   @Test fun aServerReceiptSurvivesTheAttemptWithoutBecomingSpeech() {
     val handoff = JinaWakeHandoff()
     handoff.offer("지나야 불 켜", 100, "abcdefghijkl")
@@ -90,6 +133,7 @@ class JinaWakePolicyTest {
 
   @Test fun aMissingPrivateEndpointIsNotAnUnrecognizedUtterance() {
     assertEquals(JinaWakeReply.ServerMissing, jinaWakeHttpReply(404, null))
+    assertEquals(JinaWakeReply.RoleChanged, jinaWakeHttpReply(409, null))
     assertEquals(JinaWakeReply.Unauthorized, jinaWakeHttpReply(401, null))
     assertEquals(JinaWakeReply.NotHeard, jinaWakeHttpReply(503, null))
     assertEquals(JinaWakeReply.Heard("지나야", "abcdefghijkl"), jinaWakeHttpReply(200, "{\"heard\":\"지나야\",\"handoff\":\"abcdefghijkl\"}"))

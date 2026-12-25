@@ -90,6 +90,10 @@ class JinaWakeService : Service() {
           capture()
         } catch (cancelled: CancellationException) {
           throw cancelled
+        } catch (_: WakeRoleChanged) {
+          if (!JinaWakeState.roleRefreshRequired) continue
+          if (!showNotification(backgroundText())) break
+          JinaWakeState.foreground.first { it }
         } catch (_: WakeServerUpdateRequired) {
           if (!showNotification("집 서버의 깨우기 기능 업데이트가 필요해요 · 업데이트 뒤 지나를 다시 열어 주세요")) break
           JinaWakeState.foreground.first { it }
@@ -129,6 +133,7 @@ class JinaWakeService : Service() {
           disableWake()
           return@withContext
         }
+        if (JinaWakeState.roleRefreshRequired) throw WakeRoleChanged()
         if (locked() || audio.mode != AudioManager.MODE_NORMAL || nodeCapturing() || anotherRecorderActive() || JinaWakeState.key.isNullOrBlank()) {
           delay(500)
           continue
@@ -136,6 +141,11 @@ class JinaWakeService : Service() {
         val minimum = AudioRecord.getMinBufferSize(16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (minimum == AudioRecord.ERROR_BAD_VALUE) throw UnsupportedOperationException("Microphone format unavailable")
         if (minimum <= 0) {
+          delay(500)
+          continue
+        }
+        val captureAuth = JinaWakeState.authentication()
+        if (captureAuth == null) {
           delay(500)
           continue
         }
@@ -182,13 +192,13 @@ class JinaWakeService : Service() {
                     disableWake()
                     throw CancellationException("Wake disabled")
                   }
-                  if (locked() || audio.mode != AudioManager.MODE_NORMAL || nodeCapturing() || competingRecorder(recorder) || JinaWakeState.key.isNullOrBlank()) break
+                  if (locked() || audio.mode != AudioManager.MODE_NORMAL || nodeCapturing() || competingRecorder(recorder) || JinaWakeState.authentication() != captureAuth) break
                   nextPolicyCheck = policyNow + 500
                 }
                 if (upload?.isCompleted == true) {
                   when (val reply = upload.await()) {
                     is JinaWakeReply.Heard -> {
-                      if (competingRecorder(recorder) || nodeCapturing() || audio.mode != AudioManager.MODE_NORMAL) break
+                      if (competingRecorder(recorder) || nodeCapturing() || audio.mode != AudioManager.MODE_NORMAL || JinaWakeState.authentication() != captureAuth) break
                       heard = reply
                       break
                     }
@@ -198,6 +208,7 @@ class JinaWakeService : Service() {
                       }
                       break
                     }
+                    JinaWakeReply.RoleChanged -> throw WakeRoleChanged()
                     JinaWakeReply.ServerMissing -> throw WakeServerUpdateRequired()
                     JinaWakeReply.CaptureInterrupted -> break
                     JinaWakeReply.NotHeard -> upload = null
@@ -219,11 +230,11 @@ class JinaWakeService : Service() {
                 // boundaries; silent 40ms frames perform only local VAD work.
                 val pcm = segmenter.accept(frame) ?: continue
                 if (upload != null) continue
-                val key = JinaWakeState.key ?: break
+                if (JinaWakeState.authentication() != captureAuth) break
                 ensureActive()
                 if (JinaWakeState.foreground.value || locked()) break
                 // Keep draining the mic while one classification runs; never queue audio uploads.
-                upload = async { classify(key, pcm, recorder) }
+                upload = async { classify(captureAuth, pcm, recorder) }
               }
             } finally {
               upload?.cancel()
@@ -243,6 +254,7 @@ class JinaWakeService : Service() {
             // Stop and publication are serialized on main; old sessions cannot restore a cleared phrase.
             if (!wakeEligible()) return@withContext
             if (session == JinaWakeState.session &&
+              JinaWakeState.authentication() == captureAuth &&
               !JinaWakeState.foreground.value &&
               !locked() &&
               audio.mode == AudioManager.MODE_NORMAL &&
@@ -300,7 +312,7 @@ class JinaWakeService : Service() {
     stopSelf()
   }
 
-  private fun backgroundText(): String = if (JinaWakeState.key.isNullOrBlank()) "단말 연결을 다시 확인해 주세요 · 눌러서 지나 열기" else "다른 앱에서도 ‘지나야’를 기다려요 · 끄기로 중지"
+  private fun backgroundText(): String = jinaWakeBackgroundText(JinaWakeState.authentication() != null, JinaWakeState.roleRefreshRequired)
 
   private fun locked(): Boolean {
     val keyguard = getSystemService(KeyguardManager::class.java)
@@ -308,26 +320,19 @@ class JinaWakeService : Service() {
   }
 
   private suspend fun classify(
-    key: String,
+    auth: JinaWakeAuth,
     pcm: ByteArray,
     recorder: AudioRecord,
   ): JinaWakeReply =
     suspendCancellableCoroutine { continuation ->
-      val call =
-        client.newCall(
-          Request
-            .Builder()
-            .url("${BuildConfig.JINA_UI_ORIGIN}/wake/private-v1")
-            .header("Authorization", "Bearer $key")
-            .post(jinaWakeBody(pcm))
-            .build(),
-        )
+      val key = auth.key
+      val call = client.newCall(jinaWakeRequest(auth, pcm))
       continuation.invokeOnCancellation { call.cancel() }
       if (continuation.isActive && !wakeEligible()) {
         continuation.resume(JinaWakeReply.CaptureInterrupted)
         return@suspendCancellableCoroutine
       }
-      if (!continuation.isActive || JinaWakeState.foreground.value || locked() || nodeCapturing() || competingRecorder(recorder) || getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL || key != JinaWakeState.key || session != JinaWakeState.session) {
+      if (!continuation.isActive || JinaWakeState.foreground.value || locked() || nodeCapturing() || competingRecorder(recorder) || getSystemService(AudioManager::class.java).mode != AudioManager.MODE_NORMAL || auth != JinaWakeState.authentication() || session != JinaWakeState.session) {
         if (continuation.isActive) continuation.resume(JinaWakeReply.CaptureInterrupted)
         return@suspendCancellableCoroutine
       }
@@ -348,7 +353,16 @@ class JinaWakeService : Service() {
             call: okhttp3.Call,
             response: Response,
           ) {
-            val result = jinaWakeHttpReply(response)
+            var result = jinaWakeHttpReply(response)
+            if (result === JinaWakeReply.RoleChanged) {
+              if (JinaWakeState.rejectRole(auth)) {
+                scope.launch {
+                  if (JinaWakeState.roleRefreshRequired && !JinaWakeState.foreground.value && enabled(this@JinaWakeService)) showNotification(backgroundText())
+                }
+              } else {
+                result = JinaWakeReply.CaptureInterrupted
+              }
+            }
             if (result === JinaWakeReply.Unauthorized && JinaWakeState.rejectKey(key)) {
               // The capture coroutine may already be exiting; revoke only the matching key.
               scope.launch {
@@ -433,7 +447,31 @@ class JinaWakeService : Service() {
   }
 }
 
+internal fun jinaWakeBackgroundText(
+  ready: Boolean,
+  roleChanged: Boolean,
+): String =
+  when {
+    roleChanged -> "집의 대화 모드가 바뀌어 듣기를 멈췄어요 · 지나를 열어 다시 연결하세요"
+    !ready -> "단말 연결을 다시 확인해 주세요 · 눌러서 지나 열기"
+    else -> "다른 앱에서도 ‘지나야’를 기다려요 · 끄기로 중지"
+  }
+
+internal fun jinaWakeRequest(
+  auth: JinaWakeAuth,
+  pcm: ByteArray,
+): Request =
+  Request
+    .Builder()
+    .url("${BuildConfig.JINA_UI_ORIGIN}/wake/private-v1")
+    .header("Authorization", "Bearer ${auth.key}")
+    .header("X-Jina-Role", auth.roleGeneration)
+    .post(jinaWakeBody(pcm))
+    .build()
+
 private class WakeServerUpdateRequired : Exception()
+
+private class WakeRoleChanged : Exception()
 
 internal sealed interface JinaWakeReply {
   data class Heard(
@@ -448,6 +486,8 @@ internal sealed interface JinaWakeReply {
   data object Unauthorized : JinaWakeReply
 
   data object ServerMissing : JinaWakeReply
+
+  data object RoleChanged : JinaWakeReply
 }
 
 internal fun jinaWakeHttpReply(
@@ -457,6 +497,7 @@ internal fun jinaWakeHttpReply(
   when {
     code == 401 || code == 403 -> JinaWakeReply.Unauthorized
     code == 404 -> JinaWakeReply.ServerMissing
+    code == 409 -> JinaWakeReply.RoleChanged
     code !in 200..299 -> JinaWakeReply.NotHeard
     else ->
       runCatching {

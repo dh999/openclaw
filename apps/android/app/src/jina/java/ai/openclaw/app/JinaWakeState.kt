@@ -6,6 +6,11 @@ import okio.BufferedSink
 import org.json.JSONObject
 import kotlin.math.sqrt
 
+internal data class JinaWakeAuth(
+  val key: String,
+  val roleGeneration: String,
+)
+
 /** Process-only handoff: credentials and heard speech never become URLs or files. */
 internal object JinaWakeState {
   val foreground = MutableStateFlow(true)
@@ -39,20 +44,52 @@ internal object JinaWakeState {
   @Synchronized fun invalidate() {
     pauseCapture()
     pending.clear()
+    roleRefresh = false
     // Toggling the microphone must not renew the process-wide upload budget.
   }
 
   private var credential: String? = null
+  private var roleGeneration: String? = null
+  private var roleRefresh = false
+  val roleRefreshRequired: Boolean
+    @Synchronized get() = roleRefresh
+
+  @Synchronized fun authenticate(
+    key: String?,
+    role: String?,
+  ) {
+    val valid = key?.takeIf { it.isNotBlank() && it.length <= 512 } != null && role?.matches(Regex("[A-Za-z0-9_-]{16}")) == true
+    credential = if (valid) key else null
+    roleGeneration = if (valid) role else null
+    if (valid) roleRefresh = false
+  }
+
+  @Synchronized fun authentication(): JinaWakeAuth? {
+    val key = credential ?: return null
+    val role = roleGeneration ?: return null
+    return JinaWakeAuth(key, role)
+  }
+
+  @Synchronized fun rejectRole(rejected: JinaWakeAuth): Boolean {
+    if (authentication() != rejected) return false
+    credential = null
+    roleGeneration = null
+    roleRefresh = true
+    return true
+  }
+
   var key: String?
     @Synchronized get() = credential
 
     @Synchronized set(value) {
+      if (value == null || value != credential) roleGeneration = null
       credential = value
     }
 
   @Synchronized fun rejectKey(rejected: String): Boolean {
     if (key != rejected) return false
     key = null
+    roleRefresh = false
     return true
   }
 
@@ -198,7 +235,9 @@ internal fun jinaOtherRecorder(
   activeSessions: List<Int>,
 ): Boolean = activeSessions.any { it != ownSession }
 
-internal fun jinaSessionKey(session: JSONObject?): String? = (session?.takeIf { it.optBoolean("ready") }?.opt("key") as? String)?.takeIf { it.isNotBlank() && it.length <= 512 }
+internal fun jinaSessionRole(session: JSONObject?): String? = (session?.takeIf { it.optBoolean("ready") }?.opt("roleGeneration") as? String)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{16}")) }
+
+internal fun jinaSessionKey(session: JSONObject?): String? = (session?.takeIf { jinaSessionRole(it) != null }?.opt("key") as? String)?.takeIf { it.isNotBlank() && it.length <= 512 }
 
 internal fun jinaWakeScript(
   phrase: String,

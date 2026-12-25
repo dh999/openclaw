@@ -528,7 +528,7 @@ class JinaActivity :
               if (web === view && origin.allows(view.url) && started && topResumed) {
                 val session = runCatching { org.json.JSONObject(encoded) }.getOrNull()
                 val key = jinaSessionKey(session)
-                JinaWakeState.key = key
+                JinaWakeState.authenticate(key, jinaSessionRole(session))
                 if (JinaWakeService.enabled(this@JinaActivity)) {
                   if (!JinaWakeService.canRun(this@JinaActivity)) {
                     JinaWakeService.setEnabled(this@JinaActivity, false)
