@@ -681,6 +681,20 @@ class JinaActivity :
   }
 
   private fun settings() {
+    // These room IDs route the conversation; choosing a place does not establish its owner's identity.
+    val placements =
+      arrayOf(
+        "dad" to "아빠 폰",
+        "mom" to "엄마 폰",
+        "jiyu" to "지유 폰",
+        "jia" to "지아 폰",
+        "kitchen" to "주방",
+        "living" to "거실",
+        "master" to "안방",
+        "jiyu-room" to "지유방",
+        "jia-room" to "지아방",
+        "entrance" to "현관",
+      )
     AlertDialog
       .Builder(this)
       .setTitle("지나 설정")
@@ -691,8 +705,8 @@ class JinaActivity :
             AlertDialog
               .Builder(this)
               .setTitle("놓을 곳")
-              .setItems(arrayOf("거실", "주방", "현관")) { _, i ->
-                getPreferences(MODE_PRIVATE).edit { putString("pendingRoom", arrayOf("living", "kitchen", "entrance")[i]) }
+              .setItems(placements.map { it.second }.toTypedArray()) { _, i ->
+                getPreferences(MODE_PRIVATE).edit { putString("pendingRoom", placements[i].first) }
                 reload()
               }.show()
           1 -> askMediaPermissions()
